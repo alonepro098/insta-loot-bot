@@ -10,7 +10,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 
 # Replace with your Telegram User ID (you can get it from @userinfobot or @missrose_bot)
 # Multiple owners can be added like: [123456789, 987654321]
-OWNER_IDS = [int(i.strip()) for i in os.getenv("OWNER_IDS", "123456789").split(",") if i.strip().isdigit()]
+OWNER_IDS = [int(i.strip()) for i in os.getenv("OWNER_IDS", "5311223486").split(",") if i.strip().isdigit()]
 
 # --- DATABASE CONFIG ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -22,4 +22,4 @@ PREMIUM_COOLDOWN_SECONDS = 5 * 60     # 5 Minutes for Premium Users (or 0 for un
 
 # --- BOT BRANDING ---
 BOT_NAME = "Insta Loot Bot"
-SUPPORT_USERNAME = "@YourUsername"    # Replace with your contact handle
+SUPPORT_USERNAME = "@moh_maya_official"    # Replace with your contact handle
