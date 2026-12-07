@@ -83,6 +83,24 @@ def init_db():
         )
     """)
 
+    # Premium Auto-Order Tasks table (1 active task per user+service)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS auto_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            chat_id INTEGER NOT NULL,
+            service TEXT NOT NULL,
+            link TEXT NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            run_count INTEGER DEFAULT 0,
+            fail_streak INTEGER DEFAULT 0,
+            last_run INTEGER DEFAULT 0,
+            next_run INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            UNIQUE(user_id, service)
+        )
+    """)
+
     # Default settings
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('maintenance', '0')")
 
@@ -363,6 +381,9 @@ def get_global_stats() -> Dict[str, int]:
     c.execute("SELECT COUNT(*) as cnt FROM orders WHERE status = 'success'")
     success_orders = c.fetchone()["cnt"]
 
+    c.execute("SELECT COUNT(*) as cnt FROM auto_tasks WHERE is_active = 1")
+    active_auto_tasks = c.fetchone()["cnt"]
+
     conn.close()
     return {
         "total_users": total_users,
@@ -371,7 +392,136 @@ def get_global_stats() -> Dict[str, int]:
         "auth_groups": auth_groups,
         "total_orders": total_orders,
         "success_orders": success_orders,
+        "active_auto_tasks": active_auto_tasks,
     }
+
+
+# ---------- PREMIUM AUTO-ORDER TASKS ----------
+
+def upsert_auto_task(
+    user_id: int,
+    chat_id: int,
+    service: str,
+    link: str,
+    next_run: int,
+    run_count: int = 0,
+    last_run: int = 0,
+) -> int:
+    """Create or replace an active auto-order task for (user_id, service)."""
+    conn = get_db_connection()
+    c = conn.cursor()
+    now = int(time.time())
+    c.execute("""
+        INSERT INTO auto_tasks (user_id, chat_id, service, link, is_active, run_count, fail_streak, last_run, next_run, created_at)
+        VALUES (?, ?, ?, ?, 1, ?, 0, ?, ?, ?)
+        ON CONFLICT(user_id, service) DO UPDATE SET
+            chat_id = excluded.chat_id,
+            link = excluded.link,
+            is_active = 1,
+            run_count = excluded.run_count,
+            fail_streak = 0,
+            last_run = excluded.last_run,
+            next_run = excluded.next_run,
+            created_at = excluded.created_at
+    """, (user_id, chat_id, service, link, run_count, last_run, next_run, now))
+    c.execute("SELECT id FROM auto_tasks WHERE user_id = ? AND service = ?", (user_id, service))
+    row = c.fetchone()
+    conn.commit()
+    conn.close()
+    return row["id"] if row else 0
+
+
+def get_user_auto_tasks(user_id: int) -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM auto_tasks WHERE user_id = ? AND is_active = 1 ORDER BY id ASC", (user_id,))
+    rows = [dict(r) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_due_auto_tasks(now_ts: Optional[int] = None) -> List[Dict[str, Any]]:
+    if now_ts is None:
+        now_ts = int(time.time())
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM auto_tasks WHERE is_active = 1 AND next_run <= ? ORDER BY next_run ASC", (now_ts,))
+    rows = [dict(r) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def update_auto_task_run(task_id: int, next_run: int, success: bool = True, max_fail_streak: int = 5) -> int:
+    """Record an auto-task execution. Returns new fail_streak (deactivates if >= max_fail_streak)."""
+    conn = get_db_connection()
+    c = conn.cursor()
+    now = int(time.time())
+    c.execute("SELECT run_count, fail_streak FROM auto_tasks WHERE id = ?", (task_id,))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return 0
+
+    if success:
+        new_run_count = row["run_count"] + 1
+        new_fail_streak = 0
+        is_active = 1
+    else:
+        new_run_count = row["run_count"]
+        new_fail_streak = row["fail_streak"] + 1
+        is_active = 0 if new_fail_streak >= max_fail_streak else 1
+
+    c.execute("""
+        UPDATE auto_tasks
+        SET run_count = ?, fail_streak = ?, last_run = ?, next_run = ?, is_active = ?
+        WHERE id = ?
+    """, (new_run_count, new_fail_streak, now, next_run, is_active, task_id))
+    conn.commit()
+    conn.close()
+    return new_fail_streak
+
+
+def stop_auto_task(user_id: int, service: Optional[str] = None) -> int:
+    """Stop active auto-task(s) for a user. Returns count of stopped tasks."""
+    conn = get_db_connection()
+    c = conn.cursor()
+    if service and service != "all":
+        c.execute("UPDATE auto_tasks SET is_active = 0 WHERE user_id = ? AND service = ? AND is_active = 1", (user_id, service))
+    else:
+        c.execute("UPDATE auto_tasks SET is_active = 0 WHERE user_id = ? AND is_active = 1", (user_id,))
+    stopped = c.rowcount
+    conn.commit()
+    conn.close()
+    return stopped
+
+
+def stop_auto_task_by_id(task_id: int) -> bool:
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("UPDATE auto_tasks SET is_active = 0 WHERE id = ? AND is_active = 1", (task_id,))
+    affected = c.rowcount > 0
+    conn.commit()
+    conn.close()
+    return affected
+
+
+def get_auto_task_by_id(task_id: int) -> Optional[Dict[str, Any]]:
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM auto_tasks WHERE id = ?", (task_id,))
+    row = c.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def stop_all_auto_tasks() -> int:
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("UPDATE auto_tasks SET is_active = 0 WHERE is_active = 1")
+    stopped = c.rowcount
+    conn.commit()
+    conn.close()
+    return stopped
 
 
 # ---------- MAINTENANCE MODE ----------

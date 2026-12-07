@@ -5,9 +5,10 @@ Integrated with Instagram Engagement Engine, Admin Panel, Force-Sub, and Group A
 
 import re
 import html
+import time
 import asyncio
 import logging
-from typing import Optional
+from typing import Optional, List
 
 from telegram import (
     Update,
@@ -75,6 +76,9 @@ def get_private_redirect_text(user_first_name: str = "User") -> str:
         f"• <code>/like &lt;link&gt;</code> — Get Free Instagram Likes\n"
         f"• <code>/view &lt;link&gt;</code> — Get Free Instagram Views\n"
         f"• <code>/share &lt;link&gt;</code> — Get Free Instagram Shares\n\n"
+        f"🤖 <b>VIP Auto-Order (Every 5 Mins):</b>\n"
+        f"• <code>/autolike &lt;link&gt;</code> | <code>/autoview &lt;link&gt;</code> | <code>/autoshare &lt;link&gt;</code>\n"
+        f"• <code>/auto all &lt;link&gt;</code> | <code>/autostatus</code> | <code>/stopauto</code>\n\n"
         f"<i>Example:</i> <code>/like https://www.instagram.com/reel/C-xyz123/</code>\n"
         f"🔒 <i>Your link message is auto-deleted after 5 seconds for privacy!</i>"
     )
@@ -272,6 +276,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• <code>/like &lt;link&gt;</code> — Get Free Instagram Likes\n"
         f"• <code>/view &lt;link&gt;</code> — Get Free Instagram Views\n"
         f"• <code>/share &lt;link&gt;</code> — Get Free Instagram Shares\n\n"
+        f"🤖 <b>VIP Auto-Order (Every 5 Mins):</b>\n"
+        f"• <code>/autolike &lt;link&gt;</code> | <code>/autoview &lt;link&gt;</code> | <code>/autoshare &lt;link&gt;</code>\n"
+        f"• <code>/auto all &lt;link&gt;</code> | <code>/autostatus</code> | <code>/stopauto</code>\n\n"
         f"🔒 <i>Your link message will be automatically deleted after 5 seconds for privacy!</i>"
     )
     await update.effective_message.reply_text(
@@ -336,6 +343,7 @@ async def buy_premium_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         "💎 <b>INSTA LOOT VIP MEMBERSHIP</b>\n\n"
         "Unlock maximum speed and unlimited engagement with VIP:\n\n"
         "⚡ <b>VIP Features:</b>\n"
+        "• <b>Auto-Like, Auto-View &amp; Auto-Share</b> (set once, auto-delivers every 5 mins!)\n"
         "• <b>5-Minute Cooldown</b> (No 24-hour wait!)\n"
         "• <b>High-Speed Rotating Proxies</b> for zero IP limits\n"
         "• <b>Submit Multiple Reels/Posts</b> back-to-back\n"
@@ -394,10 +402,16 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• <code>/like &lt;instagram_link&gt;</code> — Free Likes\n"
         f"• <code>/view &lt;instagram_link&gt;</code> — Free Views\n"
         f"• <code>/share &lt;instagram_link&gt;</code> — Free Shares\n\n"
-        f"<b>3. Privacy Protection:</b>\n"
+        f"<b>3. VIP Auto-Order (Every 5 Minutes):</b>\n"
+        f"• <code>/autolike &lt;link&gt;</code> — Auto Likes every 5m\n"
+        f"• <code>/autoview &lt;link&gt;</code> — Auto Views every 5m\n"
+        f"• <code>/autoshare &lt;link&gt;</code> — Auto Shares every 5m\n"
+        f"• <code>/auto all &lt;link&gt;</code> — Auto Likes + Views + Shares\n"
+        f"• <code>/autostatus</code> &amp; <code>/stopauto</code> — View or stop auto tasks\n\n"
+        f"<b>4. Privacy Protection:</b>\n"
         f"Your link message is automatically deleted after <b>5 seconds</b>, and the link is hidden in the order confirmation.\n\n"
-        f"<b>4. Cooldowns:</b>\n"
-        f"Free users have a 24-hour cooldown. Upgrade to VIP for a 5-minute cooldown & proxy rotation!"
+        f"<b>5. Cooldowns:</b>\n"
+        f"Free users have a 24-hour cooldown. Upgrade to VIP for a 5-minute cooldown &amp; auto-orders!"
     )
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(f"🚀 Join {config.OFFICIAL_GROUP}", url=config.OFFICIAL_GROUP_URL)],
@@ -572,6 +586,442 @@ async def share_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await service_slash_command(update, context, "shares", "share")
 
 
+# ---------- PREMIUM AUTO-ORDER (EVERY 5 MINUTES) ----------
+
+def build_stop_auto_keyboard(task_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛑 Stop Auto-Order", callback_data=f"stop_auto:{task_id}")],
+    ])
+
+
+async def run_auto_setup_for_service(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    service_key: str,
+    target_link: str,
+):
+    """Activate (and execute immediately if ready) a 5-minute recurring auto-order."""
+    user = update.effective_user
+    chat_id = update.effective_chat.id
+    service_name, _, quantity = ig.TARGETS[service_key]
+    safe_name = html.escape(user.full_name or user.first_name or "User")
+    interval_sec = config.PREMIUM_COOLDOWN_SECONDS
+    interval_min = max(1, interval_sec // 60)
+
+    is_ready, remaining_sec = db.check_cooldown(user.id, service_key)
+    now = int(time.time())
+
+    if not is_ready:
+        task_id = db.upsert_auto_task(
+            user_id=user.id,
+            chat_id=chat_id,
+            service=service_key,
+            link=target_link,
+            next_run=now + remaining_sec,
+            run_count=0,
+            last_run=0,
+        )
+        m, s = divmod(remaining_sec, 60)
+        wait_str = f"{m}m {s}s" if m > 0 else f"{s}s"
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=(
+                f"🤖 <b>Auto-{service_name.split()[-1]} Scheduled!</b>\n\n"
+                f"👤 <b>Ordered By:</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a>\n"
+                f"🆔 <b>User ID:</b> <code>{user.id}</code>\n"
+                f"📦 <b>Service:</b> {service_name}\n"
+                f"🔗 <b>Link:</b> 🔒 <i>Hidden for Privacy</i>\n"
+                f"⏱️ <b>First Run In:</b> {wait_str} (then every {interval_min} minutes)\n"
+            ),
+            reply_markup=build_stop_auto_keyboard(task_id),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    processing_msg = await context.bot.send_message(
+        chat_id=chat_id,
+        text=(
+            f"🤖 <b>Activating Auto-{service_name.split()[-1]}...</b>\n\n"
+            f"👤 <b>Ordered By:</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a>\n"
+            f"🆔 <b>User ID:</b> <code>{user.id}</code>\n"
+            f"📦 <b>Service:</b> {service_name}\n"
+            f"🔗 <b>Link:</b> 🔒 <i>Hidden for Privacy</i>\n"
+            f"⚡ <i>Running initial delivery (Run #1)...</i>"
+        ),
+        parse_mode=ParseMode.HTML,
+    )
+
+    res = await ig.execute_service_async(service_key, target_link, is_premium=True)
+    db.log_order(user.id, service_key, target_link, res["status"], f"[AUTO-INIT] {res['detail']}")
+
+    now = int(time.time())
+    next_run = now + interval_sec
+
+    if res["status"] == "success":
+        db.record_cooldown(user.id, service_key)
+        task_id = db.upsert_auto_task(
+            user_id=user.id,
+            chat_id=chat_id,
+            service=service_key,
+            link=target_link,
+            next_run=next_run,
+            run_count=1,
+            last_run=now,
+        )
+        await processing_msg.edit_text(
+            f"🤖 <b>Auto-Order Activated! (Run #1)</b>\n\n"
+            f"👤 <b>Ordered By:</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a>\n"
+            f"🆔 <b>User ID:</b> <code>{user.id}</code>\n"
+            f"📦 <b>Service:</b> {service_name}\n"
+            f"🎁 <b>Quantity:</b> +{res.get('quantity', quantity or '20')}\n"
+            f"🔗 <b>Link:</b> 🔒 <i>Hidden for Privacy</i>\n"
+            f"⏱️ <b>Next Auto-Run:</b> Every {interval_min} minutes\n\n"
+            f"<i>You will automatically keep receiving {service_name} every {interval_min} mins!</i>",
+            reply_markup=build_stop_auto_keyboard(task_id),
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        task_id = db.upsert_auto_task(
+            user_id=user.id,
+            chat_id=chat_id,
+            service=service_key,
+            link=target_link,
+            next_run=next_run,
+            run_count=0,
+            last_run=now,
+        )
+        await processing_msg.edit_text(
+            f"🤖 <b>Auto-Order Activated (Queued for Retry)</b>\n\n"
+            f"👤 <b>Ordered By:</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a>\n"
+            f"🆔 <b>User ID:</b> <code>{user.id}</code>\n"
+            f"📦 <b>Service:</b> {service_name}\n"
+            f"🔗 <b>Link:</b> 🔒 <i>Hidden for Privacy</i>\n"
+            f"⚠️ <b>Run #1 Note:</b> {html.escape(str(res['detail']))}\n"
+            f"⏱️ <b>Next Auto-Run:</b> Retrying in {interval_min} minutes",
+            reply_markup=build_stop_auto_keyboard(task_id),
+            parse_mode=ParseMode.HTML,
+        )
+
+
+async def auto_slash_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    service_keys: List[str],
+    cmd_name: str,
+):
+    """Handle /autolike, /autoview, /autoshare in authorized groups for VIP users."""
+    if await check_banned(update) or await check_maintenance(update):
+        return
+
+    user = update.effective_user
+    db.register_user(user.id, user.username or "", user.first_name or "")
+
+    if is_private_chat(update):
+        await send_private_blocked_notice(update)
+        return
+
+    if not await check_group_authorization(update, notify_on_fail=True):
+        return
+
+    if not context.args:
+        await update.effective_message.reply_text(
+            f"🤖 <b>VIP Auto-Order Usage:</b>\n"
+            f"<code>/{cmd_name} &lt;instagram_link&gt;</code>\n\n"
+            f"<i>Example:</i>\n"
+            f"<code>/{cmd_name} https://www.instagram.com/reel/C-xyz123/</code>\n\n"
+            f"⚡ <i>Once set, the bot automatically sends orders every 5 minutes!</i>\n"
+            f"🛑 Use <code>/autostatus</code> or <code>/stopauto</code> anytime to stop.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    # Always auto-delete user message containing link after 5 seconds
+    asyncio.create_task(delete_message_later(update.effective_message, delay=5))
+
+    if not await check_force_sub(update, context):
+        return
+
+    safe_name = html.escape(user.full_name or user.first_name or "User")
+    if not db.is_user_premium(user.id):
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("💎 Upgrade to VIP", callback_data="menu_premium")],
+        ])
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=(
+                f"💎 <b>VIP Premium Feature Only!</b>\n\n"
+                f"👤 <a href=\"tg://user?id={user.id}\">{safe_name}</a> (<code>{user.id}</code>)\n"
+                f"<b>Auto-Like, Auto-View &amp; Auto-Share</b> (every 5 minutes) is exclusively for <b>VIP Premium</b> users."
+            ),
+            reply_markup=keyboard,
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    raw_link = " ".join(context.args)
+    match = re.search(IG_LINK_REGEX, raw_link.strip())
+    if not match:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=(
+                f"❌ <b>Invalid Instagram Link!</b>\n\n"
+                f"👤 <a href=\"tg://user?id={user.id}\">{safe_name}</a> (<code>{user.id}</code>)\n"
+                f"<i>Example:</i> <code>/{cmd_name} https://www.instagram.com/reel/C-xyz123/</code>"
+            ),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    target_link = match.group(0)
+    for skey in service_keys:
+        await run_auto_setup_for_service(update, context, skey, target_link)
+
+
+async def autolike_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await auto_slash_command(update, context, ["likes"], "autolike")
+
+
+async def autoview_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await auto_slash_command(update, context, ["views"], "autoview")
+
+
+async def autoshare_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await auto_slash_command(update, context, ["shares"], "autoshare")
+
+
+async def auto_multi_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle /auto <likes|views|shares|all> <link>."""
+    if await check_banned(update) or await check_maintenance(update):
+        return
+
+    user = update.effective_user
+    db.register_user(user.id, user.username or "", user.first_name or "")
+
+    if is_private_chat(update):
+        await send_private_blocked_notice(update)
+        return
+
+    if not await check_group_authorization(update, notify_on_fail=True):
+        return
+
+    if len(context.args) < 2:
+        await update.effective_message.reply_text(
+            "🤖 <b>Multi Auto-Order Usage:</b>\n"
+            "<code>/auto &lt;like|view|share|all&gt; &lt;instagram_link&gt;</code>\n\n"
+            "<i>Example:</i>\n"
+            "<code>/auto all https://www.instagram.com/reel/C-xyz123/</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    mode = context.args[0].lower().strip()
+    mode_map = {
+        "like": ["likes"],
+        "likes": ["likes"],
+        "view": ["views"],
+        "views": ["views"],
+        "share": ["shares"],
+        "shares": ["shares"],
+        "all": ["likes", "views", "shares"],
+    }
+    if mode not in mode_map:
+        asyncio.create_task(delete_message_later(update.effective_message, delay=5))
+        await update.effective_message.reply_text(
+            "❌ Invalid mode. Use <code>like</code>, <code>view</code>, <code>share</code>, or <code>all</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    # Rewrite args temporarily to just the link part and reuse auto_slash_command
+    context.args = context.args[1:]
+    await auto_slash_command(update, context, mode_map[mode], f"auto {mode}")
+
+
+async def autostatus_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the user's active auto-order tasks."""
+    if await check_banned(update) or await check_maintenance(update):
+        return
+    if not is_private_chat(update) and not await check_group_authorization(update, notify_on_fail=True):
+        return
+
+    user = update.effective_user
+    tasks = db.get_user_auto_tasks(user.id)
+    safe_name = html.escape(user.full_name or user.first_name or "User")
+
+    if not tasks:
+        await update.effective_message.reply_text(
+            f"ℹ️ <a href=\"tg://user?id={user.id}\">{safe_name}</a>, you have no active auto-orders.\n\n"
+            f"Use <code>/autolike</code>, <code>/autoview</code>, or <code>/autoshare</code> in an authorized group!",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    now = int(time.time())
+    lines = [
+        f"🤖 <b>Active Auto-Orders</b>",
+        f"👤 <b>User:</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a> (<code>{user.id}</code>)\n",
+    ]
+    buttons = []
+    for t in tasks:
+        svc_name = ig.TARGETS.get(t["service"], (t["service"],))[0]
+        rem = max(0, t["next_run"] - now)
+        m, s = divmod(rem, 60)
+        eta = f"{m}m {s}s" if rem > 0 else "Due now"
+        lines.append(
+            f"• <b>{svc_name}</b> — Runs: <b>{t['run_count']}</b> | Next: <b>{eta}</b> | 🔗 🔒 <i>Hidden</i>"
+        )
+        buttons.append([InlineKeyboardButton(f"🛑 Stop {svc_name}", callback_data=f"stop_auto:{t['id']}")])
+
+    buttons.append([InlineKeyboardButton("🛑 Stop All Auto-Orders", callback_data=f"stop_auto_all:{user.id}")])
+    await update.effective_message.reply_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def stopauto_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Stop active auto-order(s): /stopauto [like|view|share|all]."""
+    if await check_banned(update) or await check_maintenance(update):
+        return
+    if not is_private_chat(update) and not await check_group_authorization(update, notify_on_fail=True):
+        return
+
+    user = update.effective_user
+    safe_name = html.escape(user.full_name or user.first_name or "User")
+
+    arg = context.args[0].lower().strip() if context.args else "all"
+    svc_map = {
+        "like": "likes",
+        "likes": "likes",
+        "view": "views",
+        "views": "views",
+        "share": "shares",
+        "shares": "shares",
+        "all": "all",
+    }
+    target_svc = svc_map.get(arg)
+    if not target_svc:
+        await update.effective_message.reply_text(
+            "Usage: <code>/stopauto</code> or <code>/stopauto like|view|share|all</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    stopped = db.stop_auto_task(user.id, None if target_svc == "all" else target_svc)
+    if stopped > 0:
+        await update.effective_message.reply_text(
+            f"🛑 <b>Auto-Order Stopped!</b>\n\n"
+            f"👤 <a href=\"tg://user?id={user.id}\">{safe_name}</a> (<code>{user.id}</code>)\n"
+            f"Stopped <b>{stopped}</b> active auto-order task(s).",
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        await update.effective_message.reply_text(
+            f"ℹ️ No matching active auto-orders found for <a href=\"tg://user?id={user.id}\">{safe_name}</a>.",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+async def auto_order_worker(app):
+    """Background worker that executes due VIP auto-orders every 5 minutes."""
+    logger.info("Auto-order background worker started.")
+    while True:
+        try:
+            await asyncio.sleep(10)
+            if db.is_maintenance_mode():
+                continue
+
+            now = int(time.time())
+            due_tasks = db.get_due_auto_tasks(now)
+            for task in due_tasks:
+                task_id = task["id"]
+                user_id = task["user_id"]
+                chat_id = task["chat_id"]
+                service_key = task["service"]
+                link = task["link"]
+
+                if db.is_user_banned(user_id) or not db.is_group_authorized(chat_id):
+                    db.stop_auto_task_by_id(task_id)
+                    continue
+
+                if not db.is_user_premium(user_id):
+                    db.stop_auto_task_by_id(task_id)
+                    try:
+                        await app.bot.send_message(
+                            chat_id=chat_id,
+                            text=(
+                                f"⏳ <b>Auto-Order Stopped</b>\n\n"
+                                f"🆔 <b>User ID:</b> <code>{user_id}</code>\n"
+                                f"Your VIP Premium plan expired. Renew VIP to continue auto-orders!"
+                            ),
+                            parse_mode=ParseMode.HTML,
+                        )
+                    except Exception:
+                        pass
+                    continue
+
+                if service_key not in ig.TARGETS:
+                    db.stop_auto_task_by_id(task_id)
+                    continue
+
+                service_name, _, quantity = ig.TARGETS[service_key]
+                user_rec = db.get_user(user_id)
+                display_name = html.escape((user_rec or {}).get("first_name") or "VIP User")
+
+                res = await ig.execute_service_async(service_key, link, is_premium=True)
+                db.log_order(user_id, service_key, link, res["status"], f"[AUTO] {res['detail']}")
+
+                next_run = int(time.time()) + config.PREMIUM_COOLDOWN_SECONDS
+                interval_min = max(1, config.PREMIUM_COOLDOWN_SECONDS // 60)
+
+                if res["status"] == "success":
+                    db.record_cooldown(user_id, service_key)
+                    db.update_auto_task_run(task_id, next_run, success=True)
+                    new_run_num = task["run_count"] + 1
+                    try:
+                        await app.bot.send_message(
+                            chat_id=chat_id,
+                            text=(
+                                f"🤖 <b>Auto-Order Executed! (Run #{new_run_num})</b>\n\n"
+                                f"👤 <b>Ordered By:</b> <a href=\"tg://user?id={user_id}\">{display_name}</a>\n"
+                                f"🆔 <b>User ID:</b> <code>{user_id}</code>\n"
+                                f"📦 <b>Service:</b> {service_name}\n"
+                                f"🎁 <b>Quantity:</b> +{res.get('quantity', quantity or '20')}\n"
+                                f"🔗 <b>Link:</b> 🔒 <i>Hidden for Privacy</i>\n"
+                                f"⏱️ <b>Next Auto-Run:</b> In {interval_min} minutes"
+                            ),
+                            reply_markup=build_stop_auto_keyboard(task_id),
+                            parse_mode=ParseMode.HTML,
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed sending auto-order update to chat {chat_id}: {e}")
+                        if "forbidden" in str(e).lower() or "chat not found" in str(e).lower():
+                            db.stop_auto_task_by_id(task_id)
+                else:
+                    fail_streak = db.update_auto_task_run(task_id, next_run, success=False, max_fail_streak=5)
+                    if fail_streak >= 5:
+                        try:
+                            await app.bot.send_message(
+                                chat_id=chat_id,
+                                text=(
+                                    f"⚠️ <b>Auto-Order Paused</b>\n\n"
+                                    f"👤 <b>User:</b> <a href=\"tg://user?id={user_id}\">{display_name}</a> (<code>{user_id}</code>)\n"
+                                    f"📦 <b>Service:</b> {service_name}\n"
+                                    f"🔗 <b>Link:</b> 🔒 <i>Hidden for Privacy</i>\n"
+                                    f"Stopped after 5 consecutive failures ({html.escape(str(res['detail']))})."
+                                ),
+                                parse_mode=ParseMode.HTML,
+                            )
+                        except Exception:
+                            pass
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"Auto-order worker error: {e}")
+            await asyncio.sleep(5)
+
+
 # ---------- LEGACY INLINE BUTTON & MESSAGE HANDLERS ----------
 
 async def service_select_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -656,6 +1106,44 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
                 reply_markup=get_group_keyboard(),
                 parse_mode=ParseMode.HTML,
             )
+    elif data.startswith("stop_auto:"):
+        task_id_str = data.split(":", 1)[1]
+        try:
+            task_id = int(task_id_str)
+        except ValueError:
+            await query.answer("Invalid task.", show_alert=True)
+            return
+        task = db.get_auto_task_by_id(task_id)
+        if not task or not task["is_active"]:
+            await query.answer("Auto-order is already stopped.", show_alert=True)
+            return
+        if query.from_user.id != task["user_id"] and not is_owner(query.from_user.id):
+            await query.answer("❌ Only the person who started this auto-order can stop it!", show_alert=True)
+            return
+        db.stop_auto_task_by_id(task_id)
+        await query.answer("🛑 Auto-order stopped!", show_alert=True)
+        svc_name = ig.TARGETS.get(task["service"], (task["service"],))[0]
+        await query.edit_message_reply_markup(reply_markup=None)
+        await query.message.reply_text(
+            f"🛑 <b>Auto-{svc_name.split()[-1]} Stopped</b> for <code>{task['user_id']}</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+    elif data.startswith("stop_auto_all:"):
+        target_uid_str = data.split(":", 1)[1]
+        try:
+            target_uid = int(target_uid_str)
+        except ValueError:
+            await query.answer("Invalid user.", show_alert=True)
+            return
+        if query.from_user.id != target_uid and not is_owner(query.from_user.id):
+            await query.answer("❌ You can only stop your own auto-orders!", show_alert=True)
+            return
+        stopped = db.stop_auto_task(target_uid)
+        await query.answer(f"🛑 Stopped {stopped} auto-order(s)!", show_alert=True)
+        await query.edit_message_text(
+            f"🛑 Stopped <b>{stopped}</b> active auto-order(s) for <code>{target_uid}</code>.",
+            parse_mode=ParseMode.HTML,
+        )
     elif data == "verify_fsub":
         await query.answer()
         if await check_force_sub(update, context):
@@ -684,7 +1172,8 @@ async def admin_panel_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         f"🚫 <b>Banned Users:</b> {stats['banned_users']}\n"
         f"🏢 <b>Authorized Groups:</b> {stats['auth_groups']}\n"
         f"📦 <b>Total Orders:</b> {stats['total_orders']}\n"
-        f"✅ <b>Successful Orders:</b> {stats['success_orders']}\n\n"
+        f"✅ <b>Successful Orders:</b> {stats['success_orders']}\n"
+        f"🤖 <b>Active Auto-Orders:</b> {stats['active_auto_tasks']}\n\n"
         f"<b>Admin Commands Reference:</b>\n"
         f"• <code>/access &lt;chat_id&gt;</code> - Authorize Group\n"
         f"• <code>/revoke &lt;chat_id&gt;</code> - Revoke Group Access\n"
@@ -694,6 +1183,7 @@ async def admin_panel_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         f"• <code>/ban &lt;user_id&gt;</code> - Ban User\n"
         f"• <code>/unban &lt;user_id&gt;</code> - Unban User\n"
         f"• <code>/maintenance &lt;on/off&gt;</code> - Toggle Maintenance\n"
+        f"• <code>/stopallauto</code> - Stop All Active Auto-Orders\n"
         f"• <code>/addchannel &lt;id&gt; &lt;link&gt; &lt;name&gt;</code> - Add FSub\n"
         f"• <code>/delchannel &lt;id&gt;</code> - Remove FSub\n"
         f"• <code>/listchannels</code> - View FSub Channels\n"
@@ -961,13 +1451,28 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def stop_all_auto_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not is_owner(user.id):
+        return
+    stopped = db.stop_all_auto_tasks()
+    await update.effective_message.reply_text(
+        f"🛑 Globally stopped <b>{stopped}</b> active auto-order task(s).",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 # ---------- APPLICATION ENTRYPOINT ----------
+
+async def post_init(app):
+    app.bot_data["auto_worker_task"] = asyncio.create_task(auto_order_worker(app))
+
 
 def main():
     if config.BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
         print("\n[!] WARNING: Please configure your BOT_TOKEN in config.py or set environment variable BOT_TOKEN!\n")
 
-    app = ApplicationBuilder().token(config.BOT_TOKEN).build()
+    app = ApplicationBuilder().token(config.BOT_TOKEN).post_init(post_init).build()
 
     # User Command Handlers
     app.add_handler(CommandHandler("start", start_command))
@@ -981,6 +1486,14 @@ def main():
     app.add_handler(CommandHandler(["view", "views"], view_command))
     app.add_handler(CommandHandler(["share", "shares"], share_command))
 
+    # Premium Auto-Order Slash Commands (Every 5 Minutes)
+    app.add_handler(CommandHandler(["autolike", "autolikes"], autolike_command))
+    app.add_handler(CommandHandler(["autoview", "autoviews"], autoview_command))
+    app.add_handler(CommandHandler(["autoshare", "autoshares"], autoshare_command))
+    app.add_handler(CommandHandler("auto", auto_multi_command))
+    app.add_handler(CommandHandler(["autostatus", "myauto"], autostatus_command))
+    app.add_handler(CommandHandler("stopauto", stopauto_command))
+
     # Owner / Admin Handlers
     app.add_handler(CommandHandler(["admin", "panel"], admin_panel_command))
     app.add_handler(CommandHandler("access", access_group_command))
@@ -991,6 +1504,7 @@ def main():
     app.add_handler(CommandHandler("ban", ban_command))
     app.add_handler(CommandHandler("unban", unban_command))
     app.add_handler(CommandHandler("maintenance", maintenance_command))
+    app.add_handler(CommandHandler("stopallauto", stop_all_auto_command))
     app.add_handler(CommandHandler("addchannel", add_channel_command))
     app.add_handler(CommandHandler("delchannel", del_channel_command))
     app.add_handler(CommandHandler("listchannels", list_channels_command))
