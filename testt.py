@@ -7,6 +7,7 @@
 """
 
 import os
+import re
 import sys
 import time
 import random
@@ -95,57 +96,89 @@ def get_my_ip() -> str:
         return "Unknown"
 
 
-def fetch_proxy_candidates() -> List[str]:
-    """Fetch 60-80 fresh candidate proxies across 3 web sources."""
-    print(f"{C.C}[*] Fetching proxies from 3 top web sources...{C.RST}")
-    candidates = []
+IP_PORT_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$")
 
-    # Source 1: Geonode Live Checked API
+PROXY_TXT_SOURCES = [
+    ("Proxifly HTTPS", "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/https/data.txt", 40),
+    ("Proxifly HTTP",  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt",  35),
+    ("TheSpeedX",      "https://cdn.jsdelivr.net/gh/TheSpeedX/PROXY-List@master/http.txt",                          35),
+    ("Monosans",       "https://cdn.jsdelivr.net/gh/monosans/proxy-list@main/proxies/http.txt",                     35),
+    ("ProxyScrape",    "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=3500&country=all&ssl=yes&anonymity=all", 30),
+]
+
+
+def _fetch_geonode_source() -> Tuple[str, List[str]]:
+    out = []
     try:
-        url = "https://proxylist.geonode.com/api/proxy-list?limit=50&page=1&sort_by=lastChecked&sort_type=desc&protocols=http%2Chttps"
-        r = requests.get(url, timeout=5)
+        url = (
+            "https://proxylist.geonode.com/api/proxy-list"
+            "?limit=50&page=1&sort_by=lastChecked&sort_type=desc&protocols=http%2Chttps"
+        )
+        r = requests.get(url, timeout=3.5)
         if r.status_code == 200:
             for item in r.json().get("data", []):
                 ip = item.get("ip")
                 port = item.get("port")
                 if ip and port:
-                    candidates.append(f"{ip}:{port}")
-            print(f"{C.D}  [+] Web 1 (Geonode API): loaded {len(candidates)} live proxies{C.RST}")
+                    cand = f"{ip}:{port}"
+                    if IP_PORT_RE.match(cand):
+                        out.append(cand)
     except Exception:
         pass
+    return ("Geonode API", out)
 
-    # Source 2: ProxyScrape SSL API
+
+def _fetch_txt_source(item: Tuple[str, str, int]) -> Tuple[str, List[str]]:
+    name, url, limit = item
+    out = []
     try:
-        url = "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=3500&country=all&ssl=yes&anonymity=all"
-        r = requests.get(url, timeout=5)
+        r = requests.get(url, timeout=3.5)
         if r.status_code == 200:
-            lines = [l.strip() for l in r.text.splitlines() if ":" in l.strip()]
-            candidates.extend(lines[:35])
-            print(f"{C.D}  [+] Web 2 (ProxyScrape SSL): loaded {len(lines[:35])} proxies{C.RST}")
+            lines = [ln.strip() for ln in r.text.splitlines() if ln.strip()]
+            random.shuffle(lines)
+            for ln in lines:
+                if "://" in ln:
+                    ln = ln.split("://", 1)[1]
+                if IP_PORT_RE.match(ln):
+                    out.append(ln)
+                    if len(out) >= limit:
+                        break
     except Exception:
         pass
+    return (name, out)
 
-    # Source 3: OpenProxyList HTTPS
+
+def fetch_proxy_candidates() -> List[str]:
+    """Fetch candidate proxies in parallel from Geonode, Proxifly, TheSpeedX, Monosans, and ProxyScrape."""
+    print(f"{C.C}[*] Fetching proxies in parallel from top repos & APIs...{C.RST}")
+    candidates = []
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(PROXY_TXT_SOURCES) + 1)
     try:
-        url = "https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt"
-        r = requests.get(url, timeout=5)
-        if r.status_code == 200:
-            lines = [l.strip() for l in r.text.splitlines() if ":" in l.strip()]
-            candidates.extend(lines[:35])
-            print(f"{C.D}  [+] Web 3 (OpenProxyList): loaded {len(lines[:35])} proxies{C.RST}")
-    except Exception:
-        pass
+        futures = [executor.submit(_fetch_geonode_source)]
+        futures.extend(executor.submit(_fetch_txt_source, src) for src in PROXY_TXT_SOURCES)
+        try:
+            for fut in concurrent.futures.as_completed(futures, timeout=4.5):
+                try:
+                    name, items = fut.result()
+                    if items:
+                        candidates.extend(items)
+                        print(f"{C.D}  [+] {name}: loaded {len(items)} proxies{C.RST}")
+                except Exception:
+                    pass
+        except concurrent.futures.TimeoutError:
+            pass
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
-    unique_candidates = list(dict.fromkeys(candidates))[:80]
-    return unique_candidates
+    return list(dict.fromkeys(candidates))[:150]
 
 
 def test_proxy_speed(proxy: str) -> Optional[Tuple[str, float, str]]:
-    """Test proxy hit against real HTTPS endpoint within 4.0s and return reported exit IP."""
+    """Test proxy hit against real HTTPS endpoint within 2.5s and return reported exit IP."""
     t0 = time.time()
     proxies = {"http": f"http://{proxy}", "https": f"http://{proxy}"}
     try:
-        r = requests.get("https://api.ipify.org?format=json", proxies=proxies, timeout=4.0)
+        r = requests.get("https://api.ipify.org?format=json", proxies=proxies, timeout=(2.0, 2.5))
         if r.status_code == 200:
             latency = round(time.time() - t0, 2)
             exit_ip = r.json().get("ip", proxy.split(":")[0])
@@ -162,17 +195,26 @@ def get_top_3_proxies(real_ip: str) -> List[Tuple[str, str]]:
         print(f"{C.R}[!] Could not fetch proxy candidates from web sources.{C.RST}")
         return []
 
-    print(f"{C.Y}[*] Testing {len(candidates)} proxies concurrently (takes ~3s)...{C.RST}")
+    print(f"{C.Y}[*] Testing {len(candidates)} proxies concurrently (takes ~3-4s)...{C.RST}")
     live_results = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
-        futures = {executor.submit(test_proxy_speed, p): p for p in candidates}
-        for fut in concurrent.futures.as_completed(futures):
-            res = fut.result()
-            if res:
-                live_results.append(res)
-                if len(live_results) >= 6:
-                    break
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=80)
+    try:
+        futures = [executor.submit(test_proxy_speed, p) for p in candidates]
+        try:
+            for fut in concurrent.futures.as_completed(futures, timeout=4.5):
+                try:
+                    res = fut.result()
+                    if res:
+                        live_results.append(res)
+                        if len(live_results) >= 6:
+                            break
+                except Exception:
+                    pass
+        except concurrent.futures.TimeoutError:
+            pass
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     if not live_results:
         print(f"{C.Y}[!] No fast responsive proxies found in this batch.{C.RST}")
