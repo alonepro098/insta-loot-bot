@@ -23,3 +23,5 @@ PREMIUM_COOLDOWN_SECONDS = 5 * 60     # 5 Minutes for Premium Users (or 0 for un
 # --- BOT BRANDING ---
 BOT_NAME = "Insta Loot Bot"
 SUPPORT_USERNAME = "@moh_maya_official"    # Replace with your contact handle
+OFFICIAL_GROUP = "@tmm_support_chat"
+OFFICIAL_GROUP_URL = "https://t.me/tmm_support_chat"
